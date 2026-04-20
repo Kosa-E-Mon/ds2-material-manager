@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="DS2素材管理">
+<meta name="theme-color" content="#0a0e1a">
+<title>DS2 素材＆採掘場マネージャー</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; padding:0; background:#0a0e1a; color:#e0f2fe;
+         font-family:-apple-system,'Segoe UI',sans-serif; }
+  input[type=number]{ -moz-appearance:textfield; }
+  input[type=number]::-webkit-inner-spin-button,
+  input[type=number]::-webkit-outer-spin-button{ -webkit-appearance:none; }
+  ::-webkit-scrollbar{ width:4px; }
+  ::-webkit-scrollbar-track{ background:#0a0e1a; }
+  ::-webkit-scrollbar-thumb{ background:#1e3a5f; border-radius:4px; }
+  .pad-btn {
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 14px;
+    color: #fff;
+    font-size: 26px;
+    font-weight: 600;
+    padding: 0;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 68px;
+    transition: background 0.1s;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .pad-btn:active { background: rgba(255,255,255,0.2); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useCallback } = React;
+
+// ============ データ定義 ============
+const MATERIALS = [
+  { name:"樹脂",         color:"#22c55e", sizes:[320,160,80,40] },
+  { name:"金属",         color:"#60a5fa", sizes:[400,200,100,50] },
+  { name:"セラミック",   color:"#a78bfa", sizes:[320,160,80,40] },
+  { name:"化学物質",     color:"#f472b6", sizes:[240,120,60,30] },
+  { name:"特殊合金",     color:"#fb923c", sizes:[480,240,120,60] },
+  { name:"カイラル結晶", color:"#facc15", sizes:[] },
+];
+const MAT_COLOR = Object.fromEntries(MATERIALS.map(m=>[m.name,m.color]));
+
+const MINES = [
+  { name:"スモーク・ヒル", cost:800,  material:"セラミック", yields:[960, 1280,1600] },
+  { name:"F1北",           cost:2000, material:"特殊合金",   yields:[4800,5760,7200] },
+  { name:"F3跡",           cost:1000, material:"樹脂",       yields:[3200,4000,4800] },
+  { name:"ツイン・バレー", cost:1200, material:"化学物質",   yields:[720, 960, 1200] },
+  { name:"タール湖北岸",   cost:1600, material:"セラミック", yields:[3200,4000,4800] },
+  { name:"サバンナ",       cost:900,  material:"特殊合金",   yields:[1440,1920,2400] },
+  { name:"北東",           cost:1200, material:"金属",       yields:[4000,5000,6000] },
+  { name:"F6北",           cost:1000, material:"樹脂",       yields:[3200,3840,4480] },
+  { name:"サウス・エッジ", cost:600,  material:"金属",       yields:[1200,1600,2000] },
+];
+
+function calcCombination(sizes, target) {
+  if (!sizes.length || target <= 0) return { result:[], remaining:target };
+  let remaining = target;
+  const result = [];
+  for (const size of sizes) {
+    if (remaining <= 0) break;
+    const count = Math.floor(remaining / size);
+    if (count > 0) { result.push({size,count}); remaining -= size*count; }
+  }
+  return { result, remaining };
+}
+
+function saveLS(key,val){ try{localStorage.setItem(key,JSON.stringify(val));}catch(e){} }
+function loadLS(key,fb){ try{const v=localStorage.getItem(key);return v?JSON.parse(v):fb;}catch(e){return fb;} }
+
+// ============ テンキーモーダル ============
+// mode: "needed" | "stocked"
+function NumPad({ matName, matColor, mode, currentVal, onCommit, onClose }) {
+  const [input, setInput] = useState("");   // 今打ってる数字
+  const [history, setHistory] = useState([]); // 足した履歴
+
+  const modeLabel = mode === "needed" ? "必要数" : "手持ち";
+  const modeColor = mode === "needed" ? matColor : "#22d3ee";
+
+  const pressDigit = (d) => {
+    if (input.length >= 6) return;
+    setInput(prev => prev === "0" ? d : prev + d);
+  };
+  const pressBack = () => setInput(prev => prev.slice(0,-1));
+  const pressClear = () => setInput("");
+
+  const pressAdd = () => {
+    const n = parseInt(input, 10);
+    if (!input || isNaN(n) || n <= 0) return;
+    setHistory(prev => [...prev, n]);
+    setInput("");
+  };
+
+  const total = currentVal + history.reduce((a,b)=>a+b,0);
+
+  const confirm = () => {
+    // 入力途中の数字も足す
+    const n = parseInt(input, 10);
+    const extra = (!input || isNaN(n)) ? 0 : n;
+    onCommit(total + extra);
+    onClose();
+  };
+
+  const keys = ["7","8","9","4","5","6","1","2","3","0","00","⌫"];
+
+  return (
+    <div onClick={onClose} style={{
+      position:"fixed",inset:0,background:"rgba(0,0,0,0.7)",
+      display:"flex",alignItems:"flex-end",justifyContent:"center",zIndex:1000,
+    }}>
+      <div onClick={e=>e.stopPropagation()} style={{
+        width:"100%", maxWidth:480,
+        background:"#0f172a",
+        borderTop:"1px solid #1e3a5f",
+        borderRadius:"24px 24px 0 0",
+        padding:"20px 16px 36px",
+      }}>
+        {/* ヘッダー */}
+        <div style={{display:"flex",alignItems:"center",marginBottom:16}}>
+          <div style={{flex:1}}>
+            <span style={{fontWeight:700,fontSize:17,color:modeColor}}>{matName}</span>
+            <span style={{color:"#64748b",fontSize:14}}> の{modeLabel}</span>
+          </div>
+          <button onClick={onClose} style={{background:"rgba(255,255,255,0.08)",border:"none",color:"#94a3b8",borderRadius:10,padding:"6px 14px",fontSize:16,cursor:"pointer"}}>✕ 閉じる</button>
+        </div>
+
+        {/* 現在の合計表示 */}
+        <div style={{
+          background:"rgba(255,255,255,0.05)",border:`1px solid ${modeColor}33`,
+          borderRadius:14,padding:"14px 18px",marginBottom:14,
+        }}>
+          {/* 入力中 */}
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom: history.length ? 8 : 0}}>
+            <span style={{color:"#64748b",fontSize:14}}>今入力中</span>
+            <span style={{fontSize:28,fontWeight:700,color:"#fff",minWidth:80,textAlign:"right",letterSpacing:2}}>
+              {input || "0"}
+            </span>
+          </div>
+
+          {/* 足し算履歴 */}
+          {history.length > 0 && (
+            <div style={{borderTop:"1px solid rgba(255,255,255,0.08)",paddingTop:8}}>
+              <div style={{fontSize:12,color:"#64748b",marginBottom:4}}>足した分</div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:8}}>
+                {history.map((h,i)=>(
+                  <span key={i} style={{background:`${modeColor}22`,border:`1px solid ${modeColor}44`,borderRadius:8,padding:"3px 10px",fontSize:15,color:modeColor,fontWeight:600}}>+{h.toLocaleString()}</span>
+                ))}
+              </div>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                <span style={{color:"#64748b",fontSize:14}}>合計</span>
+                <span style={{fontSize:26,fontWeight:700,color:modeColor}}>{total.toLocaleString()}</span>
+              </div>
+            </div>
+          )}
+
+          {/* 現在の既存値 */}
+          {currentVal > 0 && history.length === 0 && (
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",borderTop:"1px solid rgba(255,255,255,0.08)",paddingTop:8}}>
+              <span style={{color:"#64748b",fontSize:13}}>現在の値</span>
+              <span style={{fontSize:16,color:"#64748b"}}>{currentVal.toLocaleString()}</span>
+            </div>
+          )}
+        </div>
+
+        {/* テンキー */}
+        <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10,marginBottom:12}}>
+          {keys.map(k=>(
+            <button key={k} className="pad-btn"
+              onClick={()=>{ if(k==="⌫") pressBack(); else if(k==="00") {if(input.length<5)setInput(p=>p+"00");} else pressDigit(k); }}
+              style={{ fontSize: k==="⌫" ? 22 : 26, color: k==="⌫" ? "#f87171" : "#fff" }}
+            >{k}</button>
+          ))}
+        </div>
+
+        {/* ＋ボタン & 確定 */}
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+          <button onClick={pressAdd} style={{
+            height:64, borderRadius:14, border:"none", cursor:"pointer",
+            background: input ? "rgba(34,211,238,0.15)" : "rgba(255,255,255,0.04)",
+            color: input ? "#22d3ee" : "#334155",
+            fontSize:22, fontWeight:700,
+          }}>➕ 加算</button>
+          <button onClick={confirm} style={{
+            height:64, borderRadius:14, border:"none", cursor:"pointer",
+            background:`${modeColor}cc`,
+            color:"#fff", fontSize:20, fontWeight:700,
+          }}>✓ 確定 ({total + (parseInt(input)||0)})</button>
+        </div>
+
+        {/* クリア */}
+        {(currentVal > 0 || history.length > 0) && (
+          <button onClick={()=>{ onCommit(0); onClose(); }} style={{
+            marginTop:10,width:"100%",height:44,borderRadius:12,border:"1px solid #ef444444",
+            background:"rgba(239,68,68,0.08)",color:"#f87171",fontSize:15,cursor:"pointer",
+          }}>🗑 0にリセット</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ============ 素材入力フィールド（タップでテンキー呼び出し）============
+function MatField({ label, value, color, onCommit }) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <>
+      <div>
+        <div style={{fontSize:12,color:"#64748b",marginBottom:4}}>{label}</div>
+        <button onClick={()=>setOpen(true)} style={{
+          width:"100%", background:"rgba(255,255,255,0.07)",
+          border:`1px solid ${value>0?color+"88":"#334155"}`,
+          borderRadius:8, color: value>0 ? color : "#475569",
+          fontSize:22, fontWeight:700, padding:"10px 12px",
+          cursor:"pointer", textAlign:"right", display:"block",
+        }}>
+          {value > 0 ? value.toLocaleString() : "タップで入力"}
+        </button>
+      </div>
+      {open && (
+        <NumPad
+          matName={label}
+          matColor={color}
+          mode={label==="必要数"?"needed":"stocked"}
+          currentVal={value}
+          onCommit={onCommit}
+          onClose={()=>setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+// ============ 素材計算機タブ ============
+function CalcTab() {
+  const [needed,  setNeeded]  = useState(Object.fromEntries(MATERIALS.map(m=>[m.name,0])));
+  const [stocked, setStocked] = useState(Object.fromEntries(MATERIALS.map(m=>[m.name,0])));
+
+  const clearAll = () => {
+    setNeeded(Object.fromEntries(MATERIALS.map(m=>[m.name,0])));
+    setStocked(Object.fromEntries(MATERIALS.map(m=>[m.name,0])));
+  };
+  const hasAny = MATERIALS.some(m=>needed[m.name]>0);
+
+  const summaryItems = [];
+  for (const mat of MATERIALS) {
+    const n = needed[mat.name] || 0;
+    if (!n) continue;
+    const s = stocked[mat.name] || 0;
+    const shortage = Math.max(0, n-s);
+    if (mat.sizes.length === 0) {
+      summaryItems.push({label:mat.name, count:shortage, color:mat.color, ok:shortage===0});
+    } else if (shortage > 0) {
+      const {result} = calcCombination(mat.sizes, shortage);
+      for (const {size,count} of result)
+        summaryItems.push({label:`${mat.name}[${size}]`, count, color:mat.color, ok:false});
+    } else {
+      summaryItems.push({label:mat.name, count:0, color:mat.color, ok:true});
+    }
+  }
+  const needItems = summaryItems.filter(i=>!i.ok);
+
+  return (
+    <div>
+      <div style={{display:"flex",justifyContent:"flex-end",marginBottom:12}}>
+        <button onClick={clearAll} disabled={!hasAny} style={{
+          background:hasAny?"rgba(239,68,68,0.15)":"rgba(255,255,255,0.04)",
+          border:`1px solid ${hasAny?"#ef444466":"#1e293b"}`,
+          color:hasAny?"#f87171":"#334155",
+          borderRadius:10,padding:"8px 18px",fontSize:15,
+          cursor:hasAny?"pointer":"default",fontWeight:600,
+        }}>🗑 全クリア</button>
+      </div>
+
+      {MATERIALS.map((mat)=>{
+        const n = needed[mat.name]||0;
+        const s = stocked[mat.name]||0;
+        const shortage = Math.max(0,n-s);
+        const isFulfilled = n>0 && shortage===0;
+        const calc = n>0 && shortage>0 && mat.sizes.length
+          ? calcCombination(mat.sizes,shortage) : null;
+
+        return (
+          <div key={mat.name} style={{
+            background:isFulfilled?`${mat.color}0a`:"rgba(255,255,255,0.04)",
+            border:`1px solid ${n>0?mat.color+"44":"#1e293b"}`,
+            borderRadius:14,padding:"14px 16px",marginBottom:12,
+          }}>
+            <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
+              <div style={{width:11,height:11,borderRadius:"50%",background:mat.color,boxShadow:`0 0 8px ${mat.color}`,flexShrink:0}}/>
+              <span style={{fontWeight:700,fontSize:18,color:mat.color,flex:1}}>{mat.name}</span>
+              {isFulfilled && <span style={{fontSize:20}}>✅</span>}
+              {mat.sizes.length>0 && !isFulfilled && (
+                <div style={{display:"flex",gap:4,flexWrap:"wrap"}}>
+                  {mat.sizes.slice().reverse().map(sz=>(
+                    <span key={sz} style={{fontSize:11,color:"#94a3b8",background:"rgba(255,255,255,0.07)",borderRadius:4,padding:"2px 5px"}}>{sz}</span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+              <MatField label="必要数" value={n} color={mat.color}
+                onCommit={v=>setNeeded(prev=>({...prev,[mat.name]:v}))} />
+              <MatField label="手持ち" value={s} color="#22d3ee"
+                onCommit={v=>setStocked(prev=>({...prev,[mat.name]:v}))} />
+            </div>
+
+            {n>0 && !isFulfilled && (
+              <div style={{marginTop:10}}>
+                <div style={{fontSize:13,color:"#64748b",marginBottom:6}}>
+                  不足: <span style={{color:"#f87171",fontWeight:700,fontSize:16}}>{shortage.toLocaleString()}</span>
+                </div>
+                {calc && calc.result.length>0 && (
+                  <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
+                    {calc.result.map(({size,count})=>(
+                      <div key={size} style={{background:`${mat.color}18`,border:`1px solid ${mat.color}55`,borderRadius:10,padding:"6px 14px",display:"flex",alignItems:"center",gap:6}}>
+                        <span style={{fontSize:14,color:"#94a3b8"}}>[{size}]</span>
+                        <span style={{fontSize:22,fontWeight:700,color:mat.color}}>×{count}</span>
+                      </div>
+                    ))}
+                    {calc.remaining>0 && <span style={{fontSize:13,color:"#f87171",alignSelf:"center"}}>※{calc.remaining}端数</span>}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      <div style={{marginTop:20,background:"rgba(255,255,255,0.05)",border:"1px solid #1e3a5f",borderRadius:16,padding:"18px"}}>
+        <div style={{fontSize:13,letterSpacing:2,color:"#38bdf8",textTransform:"uppercase",marginBottom:14}}>📦 持ち出しリスト</div>
+        {needItems.length===0 ? (
+          <div style={{color:"#334155",fontSize:16,textAlign:"center",padding:"16px 0"}}>
+            {hasAny ? "✅ 手持ちで全て足りています！" : "タップして数値を入力してください"}
+          </div>
+        ) : needItems.map((item,i)=>(
+          <div key={i} style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 0",borderBottom:i<needItems.length-1?"1px solid rgba(255,255,255,0.07)":"none"}}>
+            <div style={{display:"flex",alignItems:"center",gap:10}}>
+              <div style={{width:10,height:10,borderRadius:"50%",background:item.color,boxShadow:`0 0 6px ${item.color}`,flexShrink:0}}/>
+              <span style={{fontSize:20,color:"#e2e8f0",fontWeight:500}}>{item.label}</span>
+            </div>
+            <span style={{fontSize:24,fontWeight:700,color:item.color,minWidth:70,textAlign:"right"}}>× {item.count}</span>
+          </div>
+        ))}
+      </div>
+      <div style={{textAlign:"center",fontSize:12,color:"#1e3a5f",marginTop:14}}>※ 大きいサイズ優先で計算</div>
+    </div>
+  );
+}
+
+// ============ 採掘場管理タブ ============
+function MineTab() {
+  const defaultLevels = Object.fromEntries(MINES.map(m=>[m.name,0]));
+  const [levels, setLevels] = useState(()=>loadLS("ds2_mine_levels",defaultLevels));
+  const [saved, setSaved] = useState(false);
+
+  const setLevel = (name,lv) => {
+    const next={...levels,[name]:lv};
+    setLevels(next); saveLS("ds2_mine_levels",next);
+    setSaved(true); setTimeout(()=>setSaved(false),1500);
+  };
+  const resetAll = () => {
+    setLevels(defaultLevels); saveLS("ds2_mine_levels",defaultLevels);
+    setSaved(true); setTimeout(()=>setSaved(false),1500);
+  };
+  const verColors=["#334155","#22c55e","#60a5fa","#fb923c"];
+
+  return (
+    <div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}>
+        <div style={{fontSize:13,color:"#64748b"}}>タップして記録 → 自動保存</div>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          {saved && <span style={{fontSize:13,color:"#4ade80"}}>💾 保存済み</span>}
+          <button onClick={resetAll} style={{background:"rgba(239,68,68,0.12)",border:"1px solid #ef444444",color:"#f87171",borderRadius:8,padding:"6px 14px",fontSize:14,cursor:"pointer"}}>リセット</button>
+        </div>
+      </div>
+
+      {MINES.map((mine)=>{
+        const lv=levels[mine.name];
+        const matColor=MAT_COLOR[mine.material]||"#fff";
+        const yieldVal=lv>0?mine.yields[lv-1]:null;
+        return (
+          <div key={mine.name} style={{
+            background:"rgba(255,255,255,0.04)",
+            border:`1px solid ${lv>0?matColor+"44":"#1e293b"}`,
+            borderRadius:14,padding:"14px 16px",marginBottom:12,
+            opacity:lv===0?0.65:1,
+          }}>
+            <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:12}}>
+              <span style={{fontSize:20}}>⛏️</span>
+              <div style={{flex:1}}>
+                <div style={{fontSize:17,fontWeight:700,color:lv>0?"#fff":"#64748b"}}>{mine.name}採掘場</div>
+                <div style={{fontSize:13,marginTop:2}}>
+                  <span style={{color:matColor,fontWeight:600}}>{mine.material}</span>
+                  <span style={{color:"#64748b"}}> ／ 🔷×{mine.cost}</span>
+                </div>
+              </div>
+              {lv>0&&<div style={{background:verColors[lv],borderRadius:8,padding:"4px 12px",fontSize:14,fontWeight:700,color:"#fff"}}>ver.{lv}</div>}
+            </div>
+            <div style={{display:"flex",gap:6,marginBottom:lv>0?10:0}}>
+              {[0,1,2,3].map(v=>(
+                <button key={v} onClick={()=>setLevel(mine.name,v)} style={{
+                  flex:1,padding:"10px 0",borderRadius:10,border:"none",cursor:"pointer",
+                  fontSize:15,fontWeight:700,
+                  background:lv===v?verColors[v]:"rgba(255,255,255,0.06)",
+                  color:lv===v?"#fff":"#475569",
+                  boxShadow:lv===v?`0 0 10px ${verColors[v]}88`:"none",
+                }}>{v===0?"未":`ver.${v}`}</button>
+              ))}
+            </div>
+            {lv>0&&(
+              <div style={{background:`${matColor}14`,border:`1px solid ${matColor}33`,borderRadius:10,padding:"10px 14px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                <span style={{fontSize:15,color:"#94a3b8"}}>1回の産出</span>
+                <span style={{fontSize:26,fontWeight:700,color:matColor}}>{yieldVal.toLocaleString()}</span>
+              </div>
+            )}
+            {lv>0&&lv<3&&(
+              <div style={{marginTop:6,fontSize:13,color:"#64748b",textAlign:"right"}}>
+                ver.{lv+1}にすると → <span style={{color:matColor}}>{mine.yields[lv].toLocaleString()}</span>
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      <div style={{marginTop:20,background:"rgba(255,255,255,0.05)",border:"1px solid #1e3a5f",borderRadius:16,padding:"18px"}}>
+        <div style={{fontSize:13,letterSpacing:2,color:"#38bdf8",textTransform:"uppercase",marginBottom:14}}>📊 採掘場まとめ</div>
+        {(()=>{
+          const totals={};
+          for(const mine of MINES){
+            const lv=levels[mine.name];
+            if(lv===0)continue;
+            totals[mine.material]=(totals[mine.material]||0)+mine.yields[lv-1];
+          }
+          const entries=Object.entries(totals);
+          if(!entries.length)return(
+            <div style={{color:"#334155",fontSize:16,textAlign:"center",padding:"16px 0"}}>採掘場のver.を設定してください</div>
+          );
+          return entries.map(([mat,total],i,arr)=>(
+            <div key={mat} style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 0",borderBottom:i<arr.length-1?"1px solid rgba(255,255,255,0.07)":"none"}}>
+              <div style={{display:"flex",alignItems:"center",gap:10}}>
+                <div style={{width:10,height:10,borderRadius:"50%",background:MAT_COLOR[mat],boxShadow:`0 0 6px ${MAT_COLOR[mat]}`,flexShrink:0}}/>
+                <span style={{fontSize:20,color:"#e2e8f0"}}>{mat}</span>
+              </div>
+              <span style={{fontSize:22,fontWeight:700,color:MAT_COLOR[mat]}}>{total.toLocaleString()}</span>
+            </div>
+          ));
+        })()}
+      </div>
+    </div>
+  );
+}
+
+// ============ メインApp ============
+function App() {
+  const [tab,setTab] = useState("calc");
+  return (
+    <div style={{minHeight:"100vh",background:"linear-gradient(135deg,#0a0e1a 0%,#0d1b2a 100%)",padding:"20px 14px 40px"}}>
+      <div style={{maxWidth:560,margin:"0 auto"}}>
+        <div style={{textAlign:"center",marginBottom:20}}>
+          <div style={{fontSize:11,letterSpacing:4,color:"#38bdf8",textTransform:"uppercase",marginBottom:4}}>Death Stranding 2</div>
+          <h1 style={{fontSize:20,fontWeight:700,color:"#fff",margin:0}}>素材＆採掘場マネージャー</h1>
+        </div>
+        <div style={{display:"flex",gap:8,marginBottom:20,background:"rgba(255,255,255,0.04)",borderRadius:12,padding:6}}>
+          {[["calc","🧮 素材計算機"],["mine","⛏️ 採掘場管理"]].map(([key,label])=>(
+            <button key={key} onClick={()=>setTab(key)} style={{
+              flex:1,padding:"12px 0",borderRadius:8,border:"none",cursor:"pointer",
+              fontSize:16,fontWeight:700,
+              background:tab===key?"#1e40af":"transparent",
+              color:tab===key?"#fff":"#64748b",
+            }}>{label}</button>
+          ))}
+        </div>
+        {tab==="calc" ? <CalcTab/> : <MineTab/>}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
